@@ -77,6 +77,14 @@ func main() {
 	fmt.Println()
 	fmt.Printf("Broker version: upstream %s, downstream %s\n", brokerVersion(upstream), brokerVersion(downstream))
 	fmt.Println()
+	fmt.Println("In the field and variant tables, each path column compares what the consumer received with what was sent:")
+	fmt.Println()
+	fmt.Println("- `same`: received with the same type and value.")
+	fmt.Println("- `changed: <value>`: received with a different type or value, shown.")
+	fmt.Println("- `dropped`: sent but not received.")
+	fmt.Println("- `added: <value>`: not sent, but received, shown; the broker or the federation link added it.")
+	fmt.Println("- `-`: neither sent nor received on that path. In the `sent` column, `-` means the publisher did not set the field.")
+	fmt.Println()
 
 	for _, body := range []string{"data", "amqp-value"} {
 		fieldTable(ctx, conns, body)
@@ -247,8 +255,6 @@ func fieldTable(ctx context.Context, conns map[string]*amqp.Session, body string
 	}
 
 	fmt.Printf("## Fields, %s body\n\n", body)
-	fmt.Println("Each cell compares what the consumer received with what was sent.")
-	fmt.Println()
 	hdr := []string{"field", "sent"}
 	for _, p := range fieldPaths {
 		hdr = append(hdr, p.name)
