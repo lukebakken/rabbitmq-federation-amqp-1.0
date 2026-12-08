@@ -6,7 +6,8 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-readonly script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly script_dir
 cd "$script_dir"
 
 export RABBITMQ_IMAGE="${RABBITMQ_IMAGE:-rabbitmq:4.3-management}"
@@ -22,22 +23,31 @@ docker compose up --detach --wait rmq-upstream rmq-downstream
 docker compose build client
 
 # Federation links start asynchronously after boot.
+links_running=false
 for _ in $(seq 1 60)
 do
     if docker compose exec -T -u rabbitmq rmq-downstream \
         rabbitmqctl -q federation_status --formatter json |
         jq -e 'length == 3 and all(.status == "running")' > /dev/null
     then
+        links_running=true
         break
     fi
     sleep 1
 done
+if [[ "$links_running" != 'true' ]]
+then
+    echo 'error: federation links did not all reach "running" within 60 s' >&2
+    docker compose exec -T -u rabbitmq rmq-downstream rabbitmqctl -q federation_status >&2 || true
+    exit 1
+fi
 
 docker compose run --rm -T client > "$tmp_out"
 
 {
     echo '## Federation link connections on the upstream node'
     echo
+    # shellcheck disable=SC2016 # backticks are markdown, not command substitution
     echo 'From `rabbitmqctl list_connections protocol client_properties --formatter json` on `rmq-upstream`:'
     echo
     echo '| protocol | product | connection_name |'
