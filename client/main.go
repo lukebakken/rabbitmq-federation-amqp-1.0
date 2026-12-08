@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"hash/fnv"
 	"fmt"
 	"net/http"
 	"os"
@@ -110,6 +111,7 @@ func roundTrip(ctx context.Context, conns map[string]*amqp.Session, p path, msg 
 	}
 	defer r.Close(ctx)
 	time.Sleep(time.Second)
+	nonce := tag(msg)
 	if err := send(ctx, conns[p.pubHost], p.pubAddr, msg); err != nil {
 		return nil, err
 	}
@@ -119,7 +121,38 @@ func roundTrip(ctx context.Context, conns map[string]*amqp.Session, p path, msg 
 	if err != nil {
 		return nil, fmt.Errorf("receive %s: %w", p.subAddr, err)
 	}
-	return got, r.AcceptMessage(ctx, got)
+	if err := r.AcceptMessage(ctx, got); err != nil {
+		return nil, err
+	}
+	return got, untag(got, nonce)
+}
+
+// nonceKey marks each published message so that the consumer can prove it
+// received that message and not one left over from an earlier round trip.
+// It is removed before comparison, so it never appears in the results.
+const nonceKey = "test-nonce"
+
+var nonceSeq int64
+
+func tag(m *amqp.Message) int64 {
+	nonceSeq++
+	if m.ApplicationProperties == nil {
+		m.ApplicationProperties = map[string]any{}
+	}
+	m.ApplicationProperties[nonceKey] = nonceSeq
+	return nonceSeq
+}
+
+func untag(m *amqp.Message, want int64) error {
+	got, ok := m.ApplicationProperties[nonceKey]
+	if !ok || got != want {
+		return fmt.Errorf("received a different message: %s = %v, want %d", nonceKey, got, want)
+	}
+	delete(m.ApplicationProperties, nonceKey)
+	if len(m.ApplicationProperties) == 0 {
+		m.ApplicationProperties = nil
+	}
+	return nil
 }
 
 func send(ctx context.Context, s *amqp.Session, addr string, msg *amqp.Message) error {
@@ -153,6 +186,7 @@ func fullMessage(body string) *amqp.Message {
 			amqp.Symbol("x-opt-double"):        3.25,
 			amqp.Symbol("x-opt-timestamp"):     fixedTime,
 			amqp.Symbol("x-opt-binary"):        []byte{0xff, 0xfe},
+			amqp.Symbol("x-opt-binary-utf8"):   []byte{0x09, 0x08},
 			amqp.Symbol("x-opt-uuid"):          amqp.UUID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
 		},
 		Properties: &amqp.MessageProperties{
@@ -171,8 +205,10 @@ func fullMessage(body string) *amqp.Message {
 		},
 		ApplicationProperties: map[string]any{
 			"app-string":          "value",
+			"app-string-5000":     strings.Repeat("a", 5000),
 			"app-int":             int32(-42),
 			"app-long":            int64(1) << 40,
+			"app-ulong":           uint64(1) << 63,
 			"app-bool":            true,
 			"app-double":          3.25,
 			"app-timestamp":       fixedTime,
@@ -241,7 +277,7 @@ func cell(sent string, inSent bool, recv map[string]string, k string) string {
 	case inRecv:
 		return "added: " + r
 	}
-	return ""
+	return "-"
 }
 
 // idTable sends one message per identifier type, because each type takes
@@ -276,13 +312,27 @@ func idTable(ctx context.Context, conns map[string]*amqp.Session) {
 			}
 			msgs[i] = flatten(got)
 		}
+		s := describe(id.v)
 		for _, f := range []string{"properties.message-id", "properties.correlation-id"} {
-			s := describe(id.v)
 			row := []string{f + " (" + id.name + ")", s}
 			for _, r := range msgs {
 				row = append(row, cell(s, true, r, f))
 			}
 			rows = append(rows, row)
+		}
+		// The 0.9.1 conversion moves some id types into x- headers, which
+		// come back as message annotations.
+		for _, f := range []string{"message-annotations.x-message-id", "message-annotations.x-correlation-id"} {
+			row := []string{f + " (" + id.name + ")", "-"}
+			seen := false
+			for _, r := range msgs {
+				_, ok := r[f]
+				seen = seen || ok
+				row = append(row, cell("", false, r, f))
+			}
+			if seen {
+				rows = append(rows, row)
+			}
 		}
 	}
 	table(hdr, rows)
@@ -296,7 +346,7 @@ func delayTable(ctx context.Context, conns map[string]*amqp.Session) {
 	fmt.Printf("\"first delivery\" is the time from publish to delivery. ")
 	fmt.Printf("\"after modified\" is the time from settling the first delivery with a `modified` outcome, ")
 	fmt.Printf("whose annotations set `x-opt-delivery-time = settle time + %s`, to redelivery. ", delay)
-	fmt.Println("\"held by\" is the first queue the management API reported holding the message, polled every 250 ms.")
+	fmt.Println("\"held by\" is the first queue the management API reported holding the message, polled every 250 ms; \"(not observed)\" means no poll saw it in a watched queue before it was delivered.")
 	fmt.Println()
 	hdr := []string{"path", "encoding", "first delivery", "held by", "after modified"}
 	var rows [][]string
@@ -327,18 +377,20 @@ func delayRun(ctx context.Context, conns map[string]*amqp.Session, p path, enc s
 	defer r.Close(ctx)
 	time.Sleep(time.Second)
 
-	start := time.Now()
 	msg := &amqp.Message{
-		Header:      &amqp.MessageHeader{Durable: true},
-		Annotations: amqp.Annotations{amqp.Symbol("x-opt-delivery-time"): deliveryTime(start.Add(delay), enc)},
-		Data:        [][]byte{[]byte("delay test")},
+		Header: &amqp.MessageHeader{Durable: true},
+		Data:   [][]byte{[]byte("delay test")},
 	}
+	nonce := tag(msg)
+	start := time.Now()
+	msg.Annotations = amqp.Annotations{amqp.Symbol("x-opt-delivery-time"): deliveryTime(start.Add(delay), enc)}
 	if err := send(ctx, conns[p.pubHost], p.pubAddr, msg); err != nil {
 		return 0, "", 0, err
 	}
 
 	type result struct {
 		m   *amqp.Message
+		at  time.Time
 		err error
 	}
 	ch := make(chan result, 1)
@@ -346,11 +398,11 @@ func delayRun(ctx context.Context, conns map[string]*amqp.Session, p path, enc s
 		rctx, cancel := context.WithTimeout(ctx, receiveTimeout)
 		defer cancel()
 		m, err := r.Receive(rctx, nil)
-		ch <- result{m, err}
+		ch <- result{m, time.Now(), err}
 	}()
 
 	// Poll until a watched queue reports the message or it is delivered.
-	held := "(delivered before any queue reported it)"
+	held := "(not observed)"
 	var res result
 	poll := time.NewTicker(250 * time.Millisecond)
 	defer poll.Stop()
@@ -360,7 +412,14 @@ wait:
 		case res = <-ch:
 			break wait
 		case <-poll.C:
-			if h := holders(p.watch); h != "" && held[0] == '(' {
+			if held[0] != '(' {
+				continue
+			}
+			h, err := holders(p.watch)
+			if err != nil {
+				return 0, "", 0, err
+			}
+			if h != "" {
 				held = h
 			}
 		}
@@ -368,7 +427,10 @@ wait:
 	if res.err != nil {
 		return 0, "", 0, res.err
 	}
-	first := time.Since(start)
+	first := res.at.Sub(start)
+	if err := untag(res.m, nonce); err != nil {
+		return 0, "", 0, err
+	}
 
 	settle := time.Now()
 	err = r.ModifyMessage(ctx, res.m, &amqp.ModifyMessageOptions{
@@ -384,10 +446,15 @@ wait:
 		return 0, "", 0, err
 	}
 	again := time.Since(settle)
+	if err := untag(m2, nonce); err != nil {
+		return 0, "", 0, err
+	}
 	return first, held, again, r.AcceptMessage(ctx, m2)
 }
 
 func secs(d time.Duration) string { return fmt.Sprintf("%.3f s", d.Seconds()) }
+
+var httpClient = &http.Client{Timeout: 5 * time.Second}
 
 type mgmtQueue struct {
 	Name     string `json:"name"`
@@ -400,7 +467,7 @@ func mgmtGet(host, path string, v any) error {
 		return err
 	}
 	req.SetBasicAuth(user, pass)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -412,13 +479,12 @@ func mgmtGet(host, path string, v any) error {
 }
 
 // holders lists watched queues reporting at least one message.
-func holders(ws []watch) string {
+func holders(ws []watch) (string, error) {
 	var out []string
 	for _, w := range ws {
 		var qs []mgmtQueue
 		if err := mgmtGet(w.host, "/api/queues/%2F?columns=name,messages", &qs); err != nil {
-			out = append(out, w.host+": "+err.Error())
-			continue
+			return "", err
 		}
 		for _, q := range qs {
 			match := q.Name == w.queue || (w.queue == "" && strings.HasPrefix(q.Name, "federation:"))
@@ -427,7 +493,7 @@ func holders(ws []watch) string {
 			}
 		}
 	}
-	return strings.Join(out, ", ")
+	return strings.Join(out, ", "), nil
 }
 
 func brokerVersion(host string) string {
@@ -435,7 +501,7 @@ func brokerVersion(host string) string {
 		RabbitMQVersion string `json:"rabbitmq_version"`
 	}
 	if err := mgmtGet(host, "/api/overview", &o); err != nil {
-		return "unknown (" + err.Error() + ")"
+		fatal("broker version of %s: %v", host, err)
 	}
 	return o.RabbitMQVersion
 }
@@ -443,12 +509,25 @@ func brokerVersion(host string) string {
 // flatten maps every field present in msg to "type value".
 func flatten(m *amqp.Message) map[string]string {
 	f := map[string]string{}
+	// go-amqp leaves default header values off the wire when sending, and
+	// decodes an absent field as its Go zero value, so a field at its
+	// default is treated as absent on both sides.
 	if h := m.Header; h != nil {
-		f["header.durable"] = describe(h.Durable)
-		f["header.priority"] = describe(h.Priority)
-		f["header.ttl"] = fmt.Sprintf("milliseconds %d", h.TTL.Milliseconds())
-		f["header.first-acquirer"] = describe(h.FirstAcquirer)
-		f["header.delivery-count"] = describe(h.DeliveryCount)
+		if h.Durable {
+			f["header.durable"] = describe(h.Durable)
+		}
+		if h.Priority != 4 {
+			f["header.priority"] = describe(h.Priority)
+		}
+		if h.TTL != 0 {
+			f["header.ttl"] = fmt.Sprintf("milliseconds %d", h.TTL.Milliseconds())
+		}
+		if h.FirstAcquirer {
+			f["header.first-acquirer"] = describe(h.FirstAcquirer)
+		}
+		if h.DeliveryCount != 0 {
+			f["header.delivery-count"] = describe(h.DeliveryCount)
+		}
 	}
 	for k, v := range m.DeliveryAnnotations {
 		f["delivery-annotations."+fmt.Sprint(k)] = describe(v)
@@ -481,7 +560,11 @@ func flatten(m *amqp.Message) map[string]string {
 	}
 	switch {
 	case m.Data != nil:
-		f["body"] = "data " + describe(m.Data[0])
+		var parts []string
+		for _, d := range m.Data {
+			parts = append(parts, describe(d))
+		}
+		f["body"] = fmt.Sprintf("data x%d [%s]", len(m.Data), strings.Join(parts, ", "))
 	case m.Value != nil:
 		f["body"] = "amqp-value " + describe(m.Value)
 	case m.Sequence != nil:
@@ -505,6 +588,9 @@ func describe(v any) string {
 	case nil:
 		return "null"
 	case string:
+		if len(t) > longValue {
+			return fmt.Sprintf("string (%d bytes, fnv-1a %016x)", len(t), fnv64(t))
+		}
 		return fmt.Sprintf("string %q", t)
 	case amqp.Symbol:
 		return fmt.Sprintf("symbol %s", string(t))
@@ -533,6 +619,9 @@ func describe(v any) string {
 	case time.Time:
 		return "timestamp " + t.UTC().Format("2006-01-02T15:04:05.000Z")
 	case []byte:
+		if len(t) > longValue {
+			return fmt.Sprintf("binary (%d bytes, fnv-1a %016x)", len(t), fnv64(string(t)))
+		}
 		return fmt.Sprintf("binary %x", t)
 	case amqp.UUID:
 		return "uuid " + t.String()
@@ -558,6 +647,16 @@ func describe(v any) string {
 		return "map {" + strings.Join(parts, ", ") + "}"
 	}
 	return fmt.Sprintf("%T %v", v, v)
+}
+
+// longValue is the length above which describe prints a size and hash
+// instead of the value itself.
+const longValue = 64
+
+func fnv64(s string) uint64 {
+	h := fnv.New64a()
+	h.Write([]byte(s))
+	return h.Sum64()
 }
 
 var sectionOrder = []string{"header.", "delivery-annotations.", "message-annotations.", "properties.", "application-properties.", "body", "footer."}

@@ -1,7 +1,9 @@
 x-rabbitmq: &rabbitmq
   image: ${RABBITMQ_IMAGE:-rabbitmq:4.3-management}
   healthcheck:
-    test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+    # Run as the rabbitmq user: a root CLI call can leave a root-owned
+    # Erlang cookie that the node cannot read.
+    test: ["CMD", "gosu", "rabbitmq", "rabbitmq-diagnostics", "-q", "check_running"]
     interval: 5s
     timeout: 10s
     retries: 30

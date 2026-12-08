@@ -12,7 +12,7 @@ This repository is a small, public demonstration of what happens to AMQP 1.0 mes
 ## Working on it
 
 - `make compare` is the full test: fresh nodes on `rabbitmq:4.3-management` and `rabbitmq:4-management`, every scenario, one results file each. It takes a few minutes. Set `GOPROXY=direct` if the public Go proxy is unreachable.
-- Run RabbitMQ CLI commands only through `docker compose exec -T -u rabbitmq <service> ...`, and only once the service is healthy. Running the CLI as root before the node has started writes a root-owned Erlang cookie, and the node then fails to boot.
+- Run RabbitMQ CLI commands only through `docker compose exec -T -u rabbitmq <service> ...`, and only once the service is healthy. The image runs as root with `HOME=/var/lib/rabbitmq`; a CLI call as root can create a root-owned Erlang cookie there. The entrypoint fixes ownership before it starts the server, so the failure needs a root CLI call in the window between that and the server writing its own cookie, but when it happens the node cannot read its cookie and fails to boot. The healthcheck runs through `gosu rabbitmq` for the same reason.
 - Definitions are loaded at boot (`load_definitions`), which stops RabbitMQ creating the default vhost and user. The vhost, user and permissions must stay in both `rmq/defs-*.json` files.
 - Build and vet the client in a container, for example `docker compose build client`. The Dockerfile runs `go vet`.
 
@@ -20,7 +20,7 @@ This repository is a small, public demonstration of what happens to AMQP 1.0 mes
 
 - **All test queues are quorum queues.** Queue type does not change which fields survive, because the conversion happens when the 0.9.1 federation link reads the message. But only quorum queues act on `x-opt-delivery-time`.
 - **`rmq/advanced.config` sets `quorum_tick_interval` to 500 ms, and `rabbitmq.conf` sets `collect_statistics_interval` to 500 ms.** Without both, quorum queue message counts reach the management API only every 5 s, and the delivery-time "held by" column reports nothing.
-- **The delivery-time test settles with `modified`, not `released`.** On 4.3 a plain release passes no annotations to the quorum queue's delay check, so it can never show a delay.
+- **The delivery-time test settles with `modified`, not `released`.** On 4.3 a plain release passes no annotations to the quorum queue's delay check, so with delayed retry at its default (disabled) it cannot show a delay.
 - **There is no symbol-typed annotation in the field test.** go-amqp decodes AMQP symbols as Go strings, so the client cannot observe a symbol becoming a string.
 - **Header priority is 7 and TTL is 10 minutes.** go-amqp omits priority 4 and TTL 0 from the wire, and `MessageHeader.TTL` is a `time.Duration`, not milliseconds.
 

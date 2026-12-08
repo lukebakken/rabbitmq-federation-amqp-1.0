@@ -9,7 +9,7 @@ up:
 	docker compose up --detach --wait rmq-upstream rmq-downstream
 
 down:
-	docker compose down --remove-orphans
+	docker compose down --remove-orphans --volumes
 
 run:
 	./run.sh

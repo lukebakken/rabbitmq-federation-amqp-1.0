@@ -5,7 +5,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY *.go ./
-RUN go vet ./... && go build -o /out/client .
+RUN go vet ./... && go test ./... && go build -o /out/client .
 
 FROM scratch
 COPY --from=build /out/client /client

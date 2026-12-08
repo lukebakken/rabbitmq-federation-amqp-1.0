@@ -149,3 +149,14 @@ Before each commit, check the diff for trailing whitespace, secrets, and vendor-
 ## Decisions
 
 - `trust-user-id`: kept at the default (false) and described in the README.
+
+## As built
+
+Differences between this plan and the finished project:
+
+- The field test sends `x-opt-delivery-time` only as an AMQP timestamp. The long encoding is used only in the delivery-time test.
+- Cells read `same`, `changed`, `dropped` or `added`. There is no separate baseline comparison column: the baseline is a column beside the federated ones, and broker-added fields are rows marked `added`.
+- The test drops the symbol-typed annotation, because go-amqp decodes symbols as strings.
+- Header fields at their default values are omitted from the tables, because go-amqp cannot distinguish them from absent fields.
+- Each message carries a nonce application property, checked on receipt and removed before comparison.
+- The healthcheck runs the CLI as the `rabbitmq` user.

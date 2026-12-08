@@ -16,8 +16,9 @@ tmp_out="$(mktemp)"
 readonly tmp_out
 trap 'rm -f "$tmp_out"' EXIT
 
-# A fresh pair of nodes for every run: no volumes, so nothing carries over.
-docker compose down --remove-orphans
+# A fresh pair of nodes for every run. The image declares a volume for
+# /var/lib/rabbitmq, so remove it too, or state would carry over.
+docker compose down --remove-orphans --volumes
 docker compose pull rmq-upstream rmq-downstream
 docker compose up --detach --wait rmq-upstream rmq-downstream
 docker compose build client
@@ -54,19 +55,28 @@ docker compose run --rm -T client > "$tmp_out"
     echo '|---|---|---|'
     docker compose exec -T -u rabbitmq rmq-upstream \
         rabbitmqctl -q list_connections protocol client_properties --formatter json |
-        jq -r '.[] | (.client_properties | map({(.[0]): .[2]}) | add) as $cp
-            | "| \(.protocol | map(tostring) | join(".")) | \($cp.product) \($cp.version) | \($cp.connection_name) |"'
+        jq -r 'map(.cp = (.client_properties | map({(.[0]): .[2]}) | add))
+            | map(select(.cp.connection_name // "" | startswith("Federation link")))
+            | sort_by(.cp.connection_name)[]
+            | "| \(.protocol | map(tostring) | join(".")) | \(.cp.product) \(.cp.version) | \(.cp.connection_name) |"'
     echo
     echo 'Image: `'"$RABBITMQ_IMAGE"'`'
 } >> "$tmp_out"
 
 version="$(docker compose exec -T -u rabbitmq rmq-upstream rabbitmqctl -q version | tr -d '\r')"
 readonly version
+downstream_version="$(docker compose exec -T -u rabbitmq rmq-downstream rabbitmqctl -q version | tr -d '\r')"
+readonly downstream_version
+if [[ -z "$version" || "$version" != "$downstream_version" ]]
+then
+    echo "error: upstream version '$version' and downstream version '$downstream_version' differ or are empty" >&2
+    exit 1
+fi
 mkdir -p results
 cp "$tmp_out" "results/$version.md"
 echo "Wrote results/$version.md"
 
 if [[ "${KEEP_RUNNING:-false}" != 'true' ]]
 then
-    docker compose down --remove-orphans
+    docker compose down --remove-orphans --volumes
 fi
