@@ -118,6 +118,7 @@ The "held by" column in the results comes from the management API, polled every 
 
 - [`PLAN.md`](PLAN.md): the plan this project was built from, with the evidence behind each claim.
 - [`AGENTS.md`](AGENTS.md): guidance for AI agents working on this repository.
+- [`TODO.md`](TODO.md): follow-up investigations.
 - `compose.yaml`, `rmq/`: the two nodes and their configuration and definitions.
 - `client/`: the Go AMQP 1.0 client.
 - `run.sh`, `Makefile`: run the scenarios and write `results/`.
