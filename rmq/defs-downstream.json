@@ -1,0 +1,48 @@
+{
+  "users": [
+    {"name": "guest", "password": "guest", "tags": ["administrator"]}
+  ],
+  "vhosts": [{"name": "/"}],
+  "permissions": [
+    {"user": "guest", "vhost": "/", "configure": ".*", "write": ".*", "read": ".*"}
+  ],
+  "parameters": [
+    {
+      "vhost": "/",
+      "component": "federation-upstream",
+      "name": "upstream",
+      "value": {"uri": "amqp://guest:guest@rmq-upstream:5672", "ack-mode": "on-confirm"}
+    }
+  ],
+  "policies": [
+    {
+      "vhost": "/",
+      "name": "federate-exchanges",
+      "pattern": "^fed\\.direct$",
+      "apply-to": "exchanges",
+      "definition": {"federation-upstream": "upstream"},
+      "priority": 10
+    },
+    {
+      "vhost": "/",
+      "name": "federate-queues",
+      "pattern": "^fed\\.(q|dt)$",
+      "apply-to": "queues",
+      "definition": {"federation-upstream": "upstream"},
+      "priority": 10
+    }
+  ],
+  "exchanges": [
+    {"name": "fed.direct", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {}}
+  ],
+  "queues": [
+    {"name": "fed.x.q", "vhost": "/", "durable": true, "auto_delete": false, "arguments": {"x-queue-type": "quorum"}},
+    {"name": "fed.x.dt", "vhost": "/", "durable": true, "auto_delete": false, "arguments": {"x-queue-type": "quorum"}},
+    {"name": "fed.q", "vhost": "/", "durable": true, "auto_delete": false, "arguments": {"x-queue-type": "quorum"}},
+    {"name": "fed.dt", "vhost": "/", "durable": true, "auto_delete": false, "arguments": {"x-queue-type": "quorum"}}
+  ],
+  "bindings": [
+    {"source": "fed.direct", "vhost": "/", "destination": "fed.x.q", "destination_type": "queue", "routing_key": "k", "arguments": {}},
+    {"source": "fed.direct", "vhost": "/", "destination": "fed.x.dt", "destination_type": "queue", "routing_key": "dt", "arguments": {}}
+  ]
+}

@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Runs every scenario against one RabbitMQ image and writes
+# results/<reported-version>.md.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+
+readonly script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$script_dir"
+
+export RABBITMQ_IMAGE="${RABBITMQ_IMAGE:-rabbitmq:4.3-management}"
+
+tmp_out="$(mktemp)"
+readonly tmp_out
+trap 'rm -f "$tmp_out"' EXIT
+
+# A fresh pair of nodes for every run: no volumes, so nothing carries over.
+docker compose down --remove-orphans
+docker compose pull rmq-upstream rmq-downstream
+docker compose up --detach --wait rmq-upstream rmq-downstream
+docker compose build client
+
+# Federation links start asynchronously after boot.
+for _ in $(seq 1 60)
+do
+    if docker compose exec -T -u rabbitmq rmq-downstream \
+        rabbitmqctl -q federation_status --formatter json |
+        jq -e 'length == 3 and all(.status == "running")' > /dev/null
+    then
+        break
+    fi
+    sleep 1
+done
+
+docker compose run --rm -T client > "$tmp_out"
+
+{
+    echo '## Federation link connections on the upstream node'
+    echo
+    echo 'From `rabbitmqctl list_connections protocol client_properties --formatter json` on `rmq-upstream`:'
+    echo
+    echo '| protocol | product | connection_name |'
+    echo '|---|---|---|'
+    docker compose exec -T -u rabbitmq rmq-upstream \
+        rabbitmqctl -q list_connections protocol client_properties --formatter json |
+        jq -r '.[] | (.client_properties | map({(.[0]): .[2]}) | add) as $cp
+            | "| \(.protocol | map(tostring) | join(".")) | \($cp.product) \($cp.version) | \($cp.connection_name) |"'
+    echo
+    echo 'Image: `'"$RABBITMQ_IMAGE"'`'
+} >> "$tmp_out"
+
+version="$(docker compose exec -T -u rabbitmq rmq-upstream rabbitmqctl -q version | tr -d '\r')"
+readonly version
+mkdir -p results
+cp "$tmp_out" "results/$version.md"
+echo "Wrote results/$version.md"
+
+if [[ "${KEEP_RUNNING:-false}" != 'true' ]]
+then
+    docker compose down --remove-orphans
+fi

@@ -1,0 +1,46 @@
+x-rabbitmq: &rabbitmq
+  image: ${RABBITMQ_IMAGE:-rabbitmq:4.3-management}
+  healthcheck:
+    test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+    interval: 5s
+    timeout: 10s
+    retries: 30
+    start_period: 10s
+
+services:
+  rmq-upstream:
+    <<: *rabbitmq
+    hostname: rmq-upstream
+    volumes:
+      - ./rmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./rmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - ./rmq/advanced.config:/etc/rabbitmq/advanced.config:ro
+      - ./rmq/defs-upstream.json:/etc/rabbitmq/definitions.json:ro
+    ports:
+      - "127.0.0.1:15672:15672"
+
+  rmq-downstream:
+    <<: *rabbitmq
+    hostname: rmq-downstream
+    volumes:
+      - ./rmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./rmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - ./rmq/advanced.config:/etc/rabbitmq/advanced.config:ro
+      - ./rmq/defs-downstream.json:/etc/rabbitmq/definitions.json:ro
+    ports:
+      - "127.0.0.1:15673:15672"
+    depends_on:
+      rmq-upstream:
+        condition: service_healthy
+
+  client:
+    build:
+      context: ./client
+      args:
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+    profiles: ["client"]
+    depends_on:
+      rmq-upstream:
+        condition: service_healthy
+      rmq-downstream:
+        condition: service_healthy
