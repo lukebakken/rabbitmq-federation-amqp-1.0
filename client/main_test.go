@@ -187,7 +187,9 @@ func TestCheckObserved(t *testing.T) {
 
 func TestMgmtGetStatus(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "nope", http.StatusUnauthorized)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Write([]byte(`{"error":"not_authorised"}`))
 	}))
 	defer srv.Close()
 	old := mgmtBase

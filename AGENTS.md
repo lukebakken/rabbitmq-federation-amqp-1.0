@@ -18,7 +18,7 @@ This repository is a small, public demonstration of what happens to AMQP 1.0 mes
 
 ## Things that look wrong but are deliberate
 
-- **All test queues are quorum queues.** Queue type does not change which fields survive, because the conversion happens when the 0.9.1 federation link reads the message. But only quorum queues act on `x-opt-delivery-time`.
+- **All test queues are quorum queues.** Queue type is expected not to change which fields survive, because the conversion happens when the 0.9.1 federation link reads the message; that is from the source, not measured. But only quorum queues act on `x-opt-delivery-time`.
 - **`rmq/advanced.config` sets `quorum_tick_interval` to 500 ms.** Quorum queues update the message counts the management API reports on that tick, 5 s by default, and the delivery-time "held by" column needs them sooner. The client queries `/api/queues` with `disable_stats=true&enable_queue_totals=true`, because counts from the statistics database lagged enough that the detector missed some 5 s holds on 4.4.1 during development; with live totals it did not. That observation is not recorded in `results/`.
 - **The delivery-time test settles with `modified`, not `released`.** On 4.3 a plain release passes no annotations to the quorum queue's delay check, so with delayed retry at its default (disabled) it cannot show a delay.
 - **There is no symbol-typed annotation in the field test.** go-amqp decodes AMQP symbols as Go strings, so the client cannot observe a symbol becoming a string.

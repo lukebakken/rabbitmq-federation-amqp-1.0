@@ -469,9 +469,12 @@ func delayRun(ctx context.Context, conns map[string]*amqp.Session, p path, enc s
 		Header: &amqp.MessageHeader{Durable: true},
 		Data:   [][]byte{[]byte("delay test")},
 	}
-	// Check the watched queues exist even if delivery is too fast to poll.
-	if _, err := holders(p.watch); err != nil {
+	// Check the watched queues exist and are empty, even if delivery is
+	// too fast to poll; a leftover count would be reported as the holder.
+	if h, err := holders(p.watch); err != nil {
 		return 0, "", 0, err
+	} else if h != "" {
+		return 0, "", 0, fmt.Errorf("watched queues not empty before publishing: %s", h)
 	}
 	nonce := tag(msg)
 	start := time.Now()
