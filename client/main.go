@@ -469,12 +469,8 @@ func delayRun(ctx context.Context, conns map[string]*amqp.Session, p path, enc s
 		Header: &amqp.MessageHeader{Durable: true},
 		Data:   [][]byte{[]byte("delay test")},
 	}
-	// Check the watched queues exist and are empty, even if delivery is
-	// too fast to poll; a leftover count would be reported as the holder.
-	if h, err := holders(p.watch); err != nil {
+	if err := checkEmpty(p.watch); err != nil {
 		return 0, "", 0, err
-	} else if h != "" {
-		return 0, "", 0, fmt.Errorf("watched queues not empty before publishing: %s", h)
 	}
 	nonce := tag(msg)
 	start := time.Now()
@@ -548,6 +544,20 @@ wait:
 		return 0, "", 0, err
 	}
 	return first, held, again, r.AcceptMessage(ctx, m2)
+}
+
+// checkEmpty fails unless every watched queue exists and is empty. It runs
+// before publishing, so that a missing queue is caught even when delivery
+// is too fast to poll, and a leftover count is not reported as the holder.
+func checkEmpty(ws []watch) error {
+	h, err := holders(ws)
+	if err != nil {
+		return err
+	}
+	if h != "" {
+		return fmt.Errorf("watched queues not empty before publishing: %s", h)
+	}
+	return nil
 }
 
 // checkObserved fails when a message was held for over a second without

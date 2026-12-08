@@ -27,7 +27,7 @@ This plan was written before the project ran. Its **[preliminary]** results have
 - **[source]** v4.4.1 adds an enqueue-time hook, `rabbit_quorum_queue:annotate_delivery_time`, which delays first delivery.
 - **[source]** For exchange federation, the queue the link creates on the upstream defaults to classic (`rabbit_federation_upstream.erl:156`, v4.3.8). This project keeps that default.
 - **[preliminary]** Conversion happens on the upstream node, when its 0.9.1 channel delivers the stored AMQP 1.0 message to the federation link. The downstream side republishes over an in-VM direct connection, which carries the already-converted message. That is why queue type does not affect which fields survive.
-- **[preliminary]** Queue type does matter for timing: only quorum queues act on `x-opt-delivery-time`. All test queues are therefore quorum queues.
+- **[preliminary]** Queue type does matter for timing: only quorum queues act on `x-opt-delivery-time`. All test queues are therefore quorum queues (as built: every declared queue; exchange federation's upstream queue is classic).
 
 ## Preliminary results to reproduce
 
@@ -162,6 +162,6 @@ Differences between this plan and the finished project:
 - The healthcheck runs the CLI as the `rabbitmq` user.
 - The application properties also include a ulong and a 5000-byte string, and the message annotations a valid-UTF-8 binary.
 - A variants table replaces the identifier table. It sends small messages for each identifier type, 300-byte strings in the properties and an application property key, a `reply-to` that is not a queue address, and two data sections.
-- The "held by" detector reads live queue totals from the management API and fails the run rather than report a miss. `collect_statistics_interval` is not changed.
-- Each run seeds the nonce randomly, so a message left from an earlier run cannot match, and checks the watched queues exist before publishing a delayed message.
+- The "held by" detector reads live queue totals from the management API. It reports "(not observed)" for a fast delivery, and fails the run for an unobserved hold over one second, or for a watched queue that is missing or not empty before publishing. `collect_statistics_interval` is not changed.
+- Each run seeds the nonce randomly, so a message left from an earlier run cannot match, and checks the watched queues exist and are empty before publishing a delayed message.
 - The variants also cover `urn:uuid:` string ids, percent-encoded `reply-to` values, strings with NUL, a 5000-byte annotation, long and `x-basic-` annotation keys.

@@ -12,23 +12,23 @@ It runs two single RabbitMQ nodes in Docker Compose, federates an exchange and a
 Measured on RabbitMQ 4.3.8 and 4.4.1; the field results are identical on both. Full tables are in [`results/`](results/).
 
 1. **No.** Every federation link is an AMQP 0.9.1 connection. On the upstream node, `rabbitmqctl list_connections` shows each link with protocol `0.9.1` and a connection name starting `Federation link`. Applications can still use AMQP 1.0 on both brokers; only the broker-to-broker hop is 0.9.1.
-2. **Several things are lost or changed.** Almost all of it happens in the conversion from AMQP 1.0 to 0.9.1 on the upstream node and back again on the downstream node; the federation link itself also clears `user-id` and adds annotations. See [Where the conversion happens](#where-the-conversion-happens). Every item below is a measured row in `results/`, except where marked.
+2. **Several things are lost or changed.** Almost all of it happens in the conversion from AMQP 1.0 to 0.9.1 on the upstream node and back again on the downstream node; the federation link itself also clears `user-id` and adds annotations. See [Where the conversion happens](#where-the-conversion-happens). Every item below is a measured row in `results/`, except where marked; the exact byte limits (255 and 4096) come from the source and are measured only with values above them (see [How it works](#how-it-works)).
    - **`x-opt-delivery-time`** survives, but an AMQP timestamp is truncated to whole seconds. A long is carried unchanged (see the `x-opt-long` row), so a delivery time sent as a long keeps its milliseconds.
-   - **Timestamps** in `creation-time`, annotations and application properties are truncated to whole seconds. (A timestamp inside an `amqp-value` body is carried with the body and is not converted.)
+   - **Timestamps** in `creation-time`, annotations and application properties are truncated to whole seconds. (A timestamp inside an `amqp-value` body is carried with the body and is not converted; that is from the source, not measured.)
    - **Properties dropped**: `to`, `subject`, `absolute-expiry-time`, `group-sequence` and `reply-to-group-id`; and `user-id`, with the default upstream setting `trust-user-id: false`.
    - **Properties limited to 255 bytes**: a longer `reply-to`, `group-id` or `content-type` is dropped (`content-encoding` takes the same path in the source but is not measured). A string `message-id` or `correlation-id` longer than 255 bytes is moved into a message annotation, `x-message-id` or `x-correlation-id`.
    - **Identifiers**: a ulong `message-id` or `correlation-id` becomes a string; a binary one is moved into `x-message-id` or `x-correlation-id`; a string that is a `urn:uuid:` URN becomes a UUID. A UUID survives.
    - **`reply-to`**: an address that is not `/queues/...` is rewritten into one (`/exchanges/amq.direct/replies` arrives as `/queues/%2Fexchanges%2Famq.direct%2Freplies`); a percent-encoded queue name is re-encoded (`/queues/a%7Eb` arrives as `/queues/a~b`); invalid percent-encoding drops the property.
    - **Values in annotations and application properties**:
      - UUIDs are dropped.
-     - A ulong becomes a long, so a value of 2^63 or more overflows to a negative number.
+     - A ulong becomes a long, so 2^63 arrives as -2^63. (From the source, any ulong of 2^63 or more overflows.)
      - A binary value of up to 4096 bytes that is valid UTF-8 with no NUL becomes a string.
      - A string longer than 4096 bytes, or containing a NUL character, becomes binary.
    - **Keys**: an annotation or application property whose key is longer than 255 bytes is dropped. The annotation `x-basic-custom` is dropped too: the conversion reserves several `x-` names for itself (see below).
    - **Body and footer**: several `data` sections are merged into one. The footer is dropped when the body is a `data` section, and kept when it is an `amqp-value`; in that case the consumer also receives an added `x-basic-type` annotation.
    - **Added by the link**: `x-received-from` on both federated paths, and `x-original-exchange` and `x-original-routing-key` with queue federation.
    - **Delivery annotations** are dropped even without federation, as they are meant for one hop.
-   - **Kept, for the values this project tests**: the header (durable, priority, TTL); string and UUID ids; a `/queues/...` `reply-to` already in the encoding the broker produces; `content-type`, `content-encoding` and `group-id`; a single `data` section or an `amqp-value` body; and annotation and application property values that are strings, ints, longs, booleans, doubles or non-UTF-8 binary. Values of other shapes or types may be changed; the results tables list exactly what was sent.
+   - **Kept, among the values this project tests**: the header (durable, priority, TTL); UUID ids, and string ids under 256 bytes that are not `urn:uuid:` URNs; a `/queues/...` `reply-to` already in the encoding the broker produces; `content-type`, `content-encoding` and `group-id` under 256 bytes; a single `data` section or an `amqp-value` body; and annotation and application property values that are ints, longs, booleans, doubles, non-UTF-8 binary, or strings of at most 4096 bytes without NUL. Values of other shapes or types may be changed; the results tables list exactly what was sent.
 
 The delivery-time behaviour differs between 4.3 and 4.4; see [Delivery time](#delivery-time).
 
@@ -54,7 +54,7 @@ If the public Go module proxy is unreachable from your network, set `GOPROXY=dir
 | exchange federation | upstream `/exchanges/fed.direct/k` | downstream `/queues/fed.x.q`, bound to the federated exchange `fed.direct` |
 | queue federation | upstream `/queues/fed.q` | downstream `/queues/fed.q`, a federated queue |
 
-Every test queue is a quorum queue. The baseline shows what the broker does with no federation at all, so any difference between it and a federated column is federation's doing. The delivery-time tests use separate queues (`baseline.dt`, `fed.x.dt`, `fed.dt`) so that their messages never mix with the field tests.
+Every queue the definitions declare is a quorum queue; the one exchange federation creates on the upstream is classic (see the defaults below). The baseline shows what the broker does with no federation at all, so any difference between it and a federated column is federation's doing. The delivery-time tests use separate queues (`baseline.dt`, `fed.x.dt`, `fed.dt`) so that their messages never mix with the field tests.
 
 Defaults chosen:
 
@@ -83,16 +83,16 @@ The losses come from the first conversion, the `mc_amqp` clause of `mc_amqpl:con
 - A `message-id` or `correlation-id` takes its own path (`message_id/3`): a UUID becomes a `urn:uuid:` string, which the reverse conversion turns back into a UUID; a ulong becomes a decimal string; and a binary moves to an `x-message-id` or `x-correlation-id` header, which the reverse conversion turns into a message annotation rather than restoring the property.
 - On the way back, a string `message-id` or `correlation-id` that parses as a `urn:uuid:` URN becomes a UUID (`mc_util:urn_string_to_uuid/1`), whether or not it was sent as one.
 - A `/queues/...` `reply-to` is URL-decoded on the way in (`cow_uri:urldecode/1`; a decoding error drops it), and any `reply-to` is re-encoded as `/queues/` plus `uri_string:quote/1` of the 0.9.1 value on the way back, which is why other addresses are rewritten.
-- String fields carried in 0.9.1 short strings (`reply-to`, `group-id` as `app-id`, `content-type`, `content-encoding`, string ids, and header names) must be under 256 bytes (`IS_SHORTSTR_LEN` in `deps/rabbit/include/mc.hrl`); longer ones are dropped, except ids, which move to a header. Annotations named `x-routing-key`, `x-exchange`, `x-death` or starting with `x-basic-` are not copied into headers (`is_internal_header/1`). Some `x-basic-` annotations are instead mapped to 0.9.1 properties and back (for example `x-basic-type` to `type`), so whether one survives depends on its name; this project measures only `x-basic-custom`.
+- String fields carried in 0.9.1 short strings (`reply-to`, `group-id` as `app-id`, `content-type`, `content-encoding`, string ids, and header names) must be under 256 bytes (`IS_SHORTSTR_LEN` in `deps/rabbit/include/mc.hrl`); longer ones are dropped, except ids, which move to a header. Annotations named `x-routing-key`, `x-exchange`, `x-death` or starting with `x-basic-` are not copied into headers (`is_internal_header/1`). `x-basic-type` is instead mapped to the 0.9.1 `type` property and back (4.3.8 also reads `x-basic-delivery-mode`, `x-basic-priority` and `x-basic-expiration` when the header is absent), so whether an `x-basic-` annotation survives depends on its name; this project measures only `x-basic-custom`.
 - Binary values become 0.9.1 strings (`to_091(Key, {binary, V})`). On the way back, a 0.9.1 string becomes an AMQP 1.0 string if it passes `mc_util:is_utf8_no_null_limited/1` (valid UTF-8, no NUL bytes, and at most 4096 bytes long) and binary otherwise (`from_091(longstr, V)`). That is why a binary annotation or application property comes back as a string when its bytes happen to pass that check, and a string longer than 4096 bytes comes back as binary.
 
 `user-id` survives the conversion but is then cleared by the federation link itself unless the upstream sets `trust-user-id: true` (`maybe_clear_user_id/2` in `rabbit_federation_link_util.erl` at v4.3.8). This project does not run with that option set.
 
 ### Why queue type does not change which fields survive
 
-The conversion happens when the 0.9.1 federation link reads from the upstream, whatever kind of queue the message sits in. So the field results are expected to be the same for classic and quorum queues. That expectation comes from the code path above, not from a measurement: this project only runs quorum queues.
+The conversion happens when the 0.9.1 federation link reads from the upstream, whatever kind of queue the message sits in. The results support this: the exchange federation link reads from the classic queue it creates on the upstream, the queue federation link reads from the quorum queue `fed.q`, and their field results are the same apart from the annotations each link adds. The two paths also differ in routing, so this is supporting evidence rather than a controlled comparison, and stream queues are not tested.
 
-Queue type does matter for one thing: whether `x-opt-delivery-time` has any effect. Among RabbitMQ's queue types, only quorum queues read that annotation (`rabbit_fifo.erl`, and in 4.4 also `rabbit_quorum_queue.erl` and `rabbit_fifo_v8.erl`). That is why every test queue here is a quorum queue.
+Queue type does matter for one thing: whether `x-opt-delivery-time` has any effect. Among RabbitMQ's queue types, only quorum queues read that annotation (`rabbit_fifo.erl`, and in 4.4 also `rabbit_quorum_queue.erl` and `rabbit_fifo_v8.erl`). That is why every queue the definitions declare is a quorum queue.
 
 ### Delivery time
 
@@ -114,7 +114,7 @@ What this shows:
 - **With exchange federation**, the message passes straight through the classic queue on the upstream, so the downstream quorum queue applies the delay. By then the timestamp has been truncated to whole seconds, so the message is released up to a second early. Sending the annotation as a long avoids that, because longs keep their milliseconds.
 - **With queue federation**, the upstream quorum queue holds the message until the delivery time, because the federation link is just another consumer of that queue. The downstream queue then receives a message whose delivery time has already passed.
 
-The "held by" column in the results comes from the management API, polled every 250 ms while the message is in flight, with `disable_stats=true&enable_queue_totals=true` so that counts are read from the queues rather than from the statistics database. A quorum queue updates those counts on its tick (`queue_coarse_metrics`, read by `rabbit_quorum_queue:quorum_messages/1`), which defaults to 5 s, so the nodes run with `quorum_tick_interval = 500` (`rmq/advanced.config`). The client fails the run if a message is held for over a second without any watched queue reporting it, or if a watched queue does not exist.
+The "held by" column in the results comes from the management API, polled every 250 ms while the message is in flight, with `disable_stats=true&enable_queue_totals=true` so that counts are read from the queues rather than from the statistics database. A quorum queue updates those counts on its tick (`queue_coarse_metrics`, read by `rabbit_quorum_queue:quorum_messages/1`), which defaults to 5 s, so the nodes run with `quorum_tick_interval = 500` (`rmq/advanced.config`). The client fails the run if a message is held for over a second without any watched queue reporting it, or if a watched queue does not exist or is not empty before publishing.
 
 ## Limitations of the client
 

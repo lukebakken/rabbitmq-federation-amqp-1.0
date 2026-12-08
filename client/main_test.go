@@ -171,6 +171,15 @@ func TestHolders(t *testing.T) {
 	if _, err := holders([]watch{{"n", "missing"}}); err == nil {
 		t.Error("missing queue accepted")
 	}
+	if err := checkEmpty([]watch{{"n", "q2"}}); err != nil {
+		t.Errorf("empty queue rejected: %v", err)
+	}
+	if err := checkEmpty([]watch{{"n", "q1"}}); err == nil {
+		t.Error("non-empty queue accepted")
+	}
+	if err := checkEmpty([]watch{{"n", "missing"}}); err == nil {
+		t.Error("missing queue accepted by checkEmpty")
+	}
 }
 
 func TestCheckObserved(t *testing.T) {
