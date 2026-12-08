@@ -12,7 +12,7 @@ It runs two single RabbitMQ nodes in Docker Compose, federates an exchange and a
 Measured on RabbitMQ 4.3.8 and 4.4.1; the field results are identical on both. Full tables are in [`results/`](results/).
 
 1. **No.** Every federation link is an AMQP 0.9.1 connection. On the upstream node, `rabbitmqctl list_connections` shows each link with protocol `0.9.1` and a connection name starting `Federation link`. Applications can still use AMQP 1.0 on both brokers; only the broker-to-broker hop is 0.9.1.
-2. **Several things are lost or changed.** Almost all of it happens in the conversion from AMQP 1.0 to 0.9.1 on the upstream node and back again on the downstream node; the federation link itself also clears `user-id` and adds annotations. See [Where the conversion happens](#where-the-conversion-happens). Every item below is a measured row in `results/`, except where marked; the exact byte limits (255 and 4096) come from the source and are measured only with values above them (see [How it works](#how-it-works)).
+2. **Several things are lost or changed.** Almost all of it happens in the conversion from AMQP 1.0 to 0.9.1 on the upstream node and back again on the downstream node; the federation link itself also clears `user-id` and adds annotations. See [Where the conversion happens](#where-the-conversion-happens). Every item below is a measured row in `results/`, except where marked; the exact byte limits (255 and 4096) come from the source; the tests send values well below and above them, not at the boundary (see [How it works](#how-it-works)).
    - **`x-opt-delivery-time`** survives, but an AMQP timestamp is truncated to whole seconds. A long is carried unchanged (see the `x-opt-long` row), so a delivery time sent as a long keeps its milliseconds.
    - **Timestamps** in `creation-time`, annotations and application properties are truncated to whole seconds. (A timestamp inside an `amqp-value` body is carried with the body and is not converted; that is from the source, not measured.)
    - **Properties dropped**: `to`, `subject`, `absolute-expiry-time`, `group-sequence` and `reply-to-group-id`; and `user-id`, with the default upstream setting `trust-user-id: false`.
@@ -21,7 +21,7 @@ Measured on RabbitMQ 4.3.8 and 4.4.1; the field results are identical on both. F
    - **`reply-to`**: an address that is not `/queues/...` is rewritten into one (`/exchanges/amq.direct/replies` arrives as `/queues/%2Fexchanges%2Famq.direct%2Freplies`); a percent-encoded queue name is re-encoded (`/queues/a%7Eb` arrives as `/queues/a~b`); invalid percent-encoding drops the property.
    - **Values in annotations and application properties**:
      - UUIDs are dropped.
-     - A ulong becomes a long, so 2^63 arrives as -2^63. (From the source, any ulong of 2^63 or more overflows.)
+     - A ulong becomes a long, so 2^63 arrives as -2^63. (From the source, any ulong of 2^63 or more overflows: `to_091/2` relabels it as a long, and `rabbit_binary_generator` encodes longs as `<<V:64/signed>>`.)
      - A binary value of up to 4096 bytes that is valid UTF-8 with no NUL becomes a string.
      - A string longer than 4096 bytes, or containing a NUL character, becomes binary.
    - **Keys**: an annotation or application property whose key is longer than 255 bytes is dropped. The annotation `x-basic-custom` is dropped too: the conversion reserves several `x-` names for itself (see below).
@@ -58,7 +58,7 @@ Every queue the definitions declare is a quorum queue; the one exchange federati
 
 Defaults chosen:
 
-- The queue that exchange federation creates on the upstream node is left at its default type, classic.
+- The queue that exchange federation creates on the upstream node is left at its default type, classic (`rabbit_federation_upstream.erl:156` defaults `queue-type`, and `rabbit_federation_exchange_link.erl:659` passes it as `x-queue-type`).
 - The federation upstream keeps `trust-user-id` at its default, `false`.
 - Plain AMQP with the default user; no TLS. The only ports published on the host are the two management UIs, bound to `127.0.0.1`.
 
@@ -83,14 +83,14 @@ The losses come from the first conversion, the `mc_amqp` clause of `mc_amqpl:con
 - A `message-id` or `correlation-id` takes its own path (`message_id/3`): a UUID becomes a `urn:uuid:` string, which the reverse conversion turns back into a UUID; a ulong becomes a decimal string; and a binary moves to an `x-message-id` or `x-correlation-id` header, which the reverse conversion turns into a message annotation rather than restoring the property.
 - On the way back, a string `message-id` or `correlation-id` that parses as a `urn:uuid:` URN becomes a UUID (`mc_util:urn_string_to_uuid/1`), whether or not it was sent as one.
 - A `/queues/...` `reply-to` is URL-decoded on the way in (`cow_uri:urldecode/1`; a decoding error drops it), and any `reply-to` is re-encoded as `/queues/` plus `uri_string:quote/1` of the 0.9.1 value on the way back, which is why other addresses are rewritten.
-- String fields carried in 0.9.1 short strings (`reply-to`, `group-id` as `app-id`, `content-type`, `content-encoding`, string ids, and header names) must be under 256 bytes (`IS_SHORTSTR_LEN` in `deps/rabbit/include/mc.hrl`); longer ones are dropped, except ids, which move to a header. Annotations named `x-routing-key`, `x-exchange`, `x-death` or starting with `x-basic-` are not copied into headers (`is_internal_header/1`). `x-basic-type` is instead mapped to the 0.9.1 `type` property and back (4.3.8 also reads `x-basic-delivery-mode`, `x-basic-priority` and `x-basic-expiration` when the header is absent), so whether an `x-basic-` annotation survives depends on its name; this project measures only `x-basic-custom`.
+- String fields carried in 0.9.1 short strings (`reply-to`, `group-id` as `app-id`, `content-type`, `content-encoding`, string ids, and header names) must be under 256 bytes (`IS_SHORTSTR_LEN` in `deps/rabbit/include/mc.hrl`); longer ones are dropped, except ids, which move to a header. Annotations named `x-routing-key`, `x-exchange`, `x-death` or starting with `x-basic-` are not copied into headers (`is_internal_header/1`). `x-basic-type` is instead mapped to the 0.9.1 `type` property and back (4.3.8 also reads `x-basic-delivery-mode`, `x-basic-priority` and `x-basic-expiration` when the header does not set the corresponding field), so whether an `x-basic-` annotation survives depends on its name; this project measures only `x-basic-custom`.
 - Binary values become 0.9.1 strings (`to_091(Key, {binary, V})`). On the way back, a 0.9.1 string becomes an AMQP 1.0 string if it passes `mc_util:is_utf8_no_null_limited/1` (valid UTF-8, no NUL bytes, and at most 4096 bytes long) and binary otherwise (`from_091(longstr, V)`). That is why a binary annotation or application property comes back as a string when its bytes happen to pass that check, and a string longer than 4096 bytes comes back as binary.
 
 `user-id` survives the conversion but is then cleared by the federation link itself unless the upstream sets `trust-user-id: true` (`maybe_clear_user_id/2` in `rabbit_federation_link_util.erl` at v4.3.8). This project does not run with that option set.
 
 ### Why queue type does not change which fields survive
 
-The conversion happens when the 0.9.1 federation link reads from the upstream, whatever kind of queue the message sits in. The results support this: the exchange federation link reads from the classic queue it creates on the upstream, the queue federation link reads from the quorum queue `fed.q`, and their field results are the same apart from the annotations each link adds. The two paths also differ in routing, so this is supporting evidence rather than a controlled comparison, and stream queues are not tested.
+The conversion happens when the 0.9.1 federation link reads from the upstream, whatever kind of queue the message sits in. The results support this: the exchange federation link reads from the classic queue it creates on the upstream, the queue federation link reads from the quorum queue `fed.q`, and their field results are the same apart from the annotations each link adds and the `x-exchange` and `x-routing-key` values, which follow each path's routing. The two paths also differ in routing, so this is supporting evidence rather than a controlled comparison, and stream queues are not tested.
 
 Queue type does matter for one thing: whether `x-opt-delivery-time` has any effect. Among RabbitMQ's queue types, only quorum queues read that annotation (`rabbit_fifo.erl`, and in 4.4 also `rabbit_quorum_queue.erl` and `rabbit_fifo_v8.erl`). That is why every queue the definitions declare is a quorum queue.
 

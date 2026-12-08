@@ -180,6 +180,12 @@ func TestHolders(t *testing.T) {
 	if err := checkEmpty([]watch{{"n", "missing"}}); err == nil {
 		t.Error("missing queue accepted by checkEmpty")
 	}
+	if err := checkEmpty([]watch{{"n", "q2"}, {"n", "q1"}}); err == nil {
+		t.Error("non-empty second watch accepted")
+	}
+	if err := checkEmpty([]watch{{"n", "q1"}, {"n", "q2"}}); err == nil {
+		t.Error("non-empty first watch accepted")
+	}
 }
 
 func TestCheckObserved(t *testing.T) {
