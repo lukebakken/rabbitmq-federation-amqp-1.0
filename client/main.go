@@ -6,8 +6,8 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"hash/fnv"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"os"
 	"sort"
@@ -80,7 +80,7 @@ func main() {
 	for _, body := range []string{"data", "amqp-value"} {
 		fieldTable(ctx, conns, body)
 	}
-	idTable(ctx, conns)
+	variantTable(ctx, conns)
 	delayTable(ctx, conns)
 }
 
@@ -280,62 +280,125 @@ func cell(sent string, inSent bool, recv map[string]string, k string) string {
 	return "-"
 }
 
-// idTable sends one message per identifier type, because each type takes
-// a different conversion path.
-func idTable(ctx context.Context, conns map[string]*amqp.Session) {
-	ids := []struct {
-		name string
-		v    any
-	}{
-		{"string", "id-1"},
-		{"uuid", amqp.UUID{0xa, 0xb, 0xc, 0xd, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}},
-		{"ulong", uint64(99)},
-		{"binary", []byte{0xde, 0xad, 0xbe, 0xef}},
+// variant is a small message testing one shape of a field, because the
+// conversion treats some values differently by type or size.
+type variant struct {
+	name   string
+	msg    func() *amqp.Message
+	fields []string // rows to show; a row appears only if some message has the field
+}
+
+func idVariant(name string, v any) variant {
+	return variant{
+		name: "id " + name,
+		msg: func() *amqp.Message {
+			return &amqp.Message{
+				Properties: &amqp.MessageProperties{MessageID: v, CorrelationID: v},
+				Data:       [][]byte{[]byte("variant")},
+			}
+		},
+		// The 0.9.1 conversion moves some id shapes into x- headers, which
+		// come back as message annotations.
+		fields: []string{"properties.message-id", "properties.correlation-id",
+			"message-annotations.x-message-id", "message-annotations.x-correlation-id"},
 	}
-	fmt.Println("## message-id and correlation-id by type")
+}
+
+func propsVariant(name string, p amqp.MessageProperties, fields ...string) variant {
+	return variant{
+		name: name,
+		msg: func() *amqp.Message {
+			pp := p
+			return &amqp.Message{Properties: &pp, Data: [][]byte{[]byte("variant")}}
+		},
+		fields: fields,
+	}
+}
+
+var long300 = strings.Repeat("s", 300)
+
+var variants = []variant{
+	idVariant("string", "id-1"),
+	idVariant("uuid", amqp.UUID{0xa, 0xb, 0xc, 0xd, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}),
+	idVariant("ulong", uint64(99)),
+	idVariant("binary", []byte{0xde, 0xad, 0xbe, 0xef}),
+	idVariant("string, 300 bytes", long300),
+	propsVariant("reply-to, not a queue address", amqp.MessageProperties{ReplyTo: ptr("/exchanges/amq.direct/replies")}, "properties.reply-to"),
+	propsVariant("reply-to, 300 bytes", amqp.MessageProperties{ReplyTo: ptr("/queues/" + long300)}, "properties.reply-to"),
+	propsVariant("group-id, 300 bytes", amqp.MessageProperties{GroupID: ptr(long300)}, "properties.group-id"),
+	propsVariant("content-type, 300 bytes", amqp.MessageProperties{ContentType: ptr(long300)}, "properties.content-type"),
+	{
+		name: "two data sections",
+		msg: func() *amqp.Message {
+			return &amqp.Message{Data: [][]byte{[]byte("hello"), []byte("extra")}}
+		},
+		fields: []string{"body"},
+	},
+	{
+		name: "application property key, 300 bytes",
+		msg: func() *amqp.Message {
+			return &amqp.Message{ApplicationProperties: map[string]any{"k" + long300: "v"}, Data: [][]byte{[]byte("variant")}}
+		},
+		fields: []string{"application-properties.k" + long300},
+	},
+}
+
+func variantTable(ctx context.Context, conns map[string]*amqp.Session) {
+	fmt.Println("## Variants")
 	fmt.Println()
-	hdr := []string{"field", "sent"}
+	fmt.Println("Each variant is a separate small message that tests one shape of a field.")
+	fmt.Println()
+	hdr := []string{"variant", "field", "sent"}
 	for _, p := range fieldPaths {
 		hdr = append(hdr, p.name)
 	}
 	var rows [][]string
-	for _, id := range ids {
-		msgs := make([]map[string]string, len(fieldPaths))
+	for _, v := range variants {
+		sent := flatten(v.msg())
+		recv := make([]map[string]string, len(fieldPaths))
 		for i, p := range fieldPaths {
-			m := &amqp.Message{
-				Properties: &amqp.MessageProperties{MessageID: id.v, CorrelationID: id.v},
-				Data:       [][]byte{[]byte("id test")},
-			}
-			got, err := roundTrip(ctx, conns, p, m)
+			got, err := roundTrip(ctx, conns, p, v.msg())
 			if err != nil {
-				fatal("%s (id %s): %v", p.name, id.name, err)
+				fatal("%s (%s): %v", p.name, v.name, err)
 			}
-			msgs[i] = flatten(got)
+			recv[i] = flatten(got)
 		}
-		s := describe(id.v)
-		for _, f := range []string{"properties.message-id", "properties.correlation-id"} {
-			row := []string{f + " (" + id.name + ")", s}
-			for _, r := range msgs {
-				row = append(row, cell(s, true, r, f))
-			}
-			rows = append(rows, row)
-		}
-		// The 0.9.1 conversion moves some id types into x- headers, which
-		// come back as message annotations.
-		for _, f := range []string{"message-annotations.x-message-id", "message-annotations.x-correlation-id"} {
-			row := []string{f + " (" + id.name + ")", "-"}
-			seen := false
-			for _, r := range msgs {
-				_, ok := r[f]
-				seen = seen || ok
-				row = append(row, cell("", false, r, f))
-			}
-			if seen {
-				rows = append(rows, row)
-			}
+		for _, r := range variantRows(sent, recv, v.fields) {
+			rows = append(rows, append([]string{v.name}, r...))
 		}
 	}
 	table(hdr, rows)
+}
+
+// variantRows returns a row for each field present in the sent message or
+// in any received message.
+func variantRows(sent map[string]string, recv []map[string]string, fields []string) [][]string {
+	var rows [][]string
+	for _, f := range fields {
+		s, inSent := sent[f]
+		seen := inSent
+		row := []string{shortKey(f), "-"}
+		if inSent {
+			row[1] = s
+		}
+		for _, r := range recv {
+			_, ok := r[f]
+			seen = seen || ok
+			row = append(row, cell(s, inSent, r, f))
+		}
+		if seen {
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+// shortKey abbreviates long field names so that table rows stay readable.
+func shortKey(k string) string {
+	if len(k) > longValue {
+		return fmt.Sprintf("%s... (%d bytes)", k[:40], len(k))
+	}
+	return k
 }
 
 func delayTable(ctx context.Context, conns map[string]*amqp.Session) {
@@ -431,6 +494,11 @@ wait:
 	if err := untag(res.m, nonce); err != nil {
 		return 0, "", 0, err
 	}
+	// A message held for over a second must have been seen in some queue;
+	// if not, the detector is not working and its column would mislead.
+	if first > time.Second && held[0] == '(' {
+		return 0, "", 0, fmt.Errorf("message held for %s but no watched queue reported it", secs(first))
+	}
 
 	settle := time.Now()
 	err = r.ModifyMessage(ctx, res.m, &amqp.ModifyMessageOptions{
@@ -456,13 +524,16 @@ func secs(d time.Duration) string { return fmt.Sprintf("%.3f s", d.Seconds()) }
 
 var httpClient = &http.Client{Timeout: 5 * time.Second}
 
+// mgmtBase is a variable so that tests can point it at a fake server.
+var mgmtBase = func(host string) string { return "http://" + host + ":15672" }
+
 type mgmtQueue struct {
 	Name     string `json:"name"`
 	Messages int    `json:"messages"`
 }
 
 func mgmtGet(host, path string, v any) error {
-	req, err := http.NewRequest("GET", "http://"+host+":15672"+path, nil)
+	req, err := http.NewRequest("GET", mgmtBase(host)+path, nil)
 	if err != nil {
 		return err
 	}
@@ -483,14 +554,23 @@ func holders(ws []watch) (string, error) {
 	var out []string
 	for _, w := range ws {
 		var qs []mgmtQueue
-		if err := mgmtGet(w.host, "/api/queues/%2F?columns=name,messages", &qs); err != nil {
+		// disable_stats and enable_queue_totals make the broker read message
+		// counts from the queues instead of from the statistics database,
+		// which can lag by seconds.
+		if err := mgmtGet(w.host, "/api/queues/%2F?disable_stats=true&enable_queue_totals=true", &qs); err != nil {
 			return "", err
 		}
+		found := false
 		for _, q := range qs {
 			match := q.Name == w.queue || (w.queue == "" && strings.HasPrefix(q.Name, "federation:"))
+			found = found || match
 			if match && q.Messages > 0 {
 				out = append(out, fmt.Sprintf("%s `%s` (%d)", w.host, q.Name, q.Messages))
 			}
+		}
+		// An absent queue would otherwise read as an empty one.
+		if !found {
+			return "", fmt.Errorf("no queue matching %q on %s", w.queue, w.host)
 		}
 	}
 	return strings.Join(out, ", "), nil

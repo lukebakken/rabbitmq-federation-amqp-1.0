@@ -18,13 +18,16 @@ Measured on RabbitMQ 4.3.8 and 4.4.1; the field results are identical on both. F
    - `to`, `subject`, `absolute-expiry-time`, `group-sequence` and `reply-to-group-id` are **dropped**.
    - `user-id` is **dropped** with the default upstream setting `trust-user-id: false`.
    - UUID values in message annotations and application properties are **dropped**. A UUID `message-id` or `correlation-id` survives.
-   - A ulong `message-id` or `correlation-id` becomes a **string**. A binary one is **moved** out of the properties into a message annotation, `x-message-id` or `x-correlation-id`.
+   - A ulong `message-id` or `correlation-id` becomes a **string**. A binary one, or a string one longer than 255 bytes, is **moved** out of the properties into a message annotation, `x-message-id` or `x-correlation-id`.
+   - `reply-to`, `group-id`, `content-type` and `content-encoding` longer than 255 bytes are **dropped**, and so is an application property whose key is longer than 255 bytes. (Measured for `reply-to`, `group-id`, `content-type` and the key; `content-encoding` takes the same path in the source.)
+   - A `reply-to` that is not a `/queues/...` address is **rewritten** into one: `/exchanges/amq.direct/replies` arrives as `/queues/%2Fexchanges%2Famq.direct%2Freplies`.
+   - Several `data` sections are **merged** into one.
    - A ulong annotation or application property becomes a long, so a value of 2^63 or more **overflows to a negative number**.
    - A binary annotation or application property whose bytes are valid UTF-8 becomes a **string**.
    - A string application property longer than 4096 bytes becomes **binary**.
    - The footer is **dropped** when the body is a `data` section, and kept when the body is an `amqp-value`. In the `amqp-value` case the consumer also receives an added `x-basic-type` annotation.
    - Delivery annotations are dropped even without federation, as they are meant for one hop.
-   - Kept: the header (durable, priority, TTL), `message-id` and `correlation-id` as strings or UUIDs, `reply-to`, `content-type`, `content-encoding`, `group-id`, the body, and annotations and application properties of type string (up to 4096 bytes), int, long, boolean, double and non-UTF-8 binary.
+   - Kept: the header (durable, priority, TTL); `message-id` and `correlation-id` as UUIDs or as strings of up to 255 bytes; a `/queues/...` `reply-to`, `content-type`, `content-encoding` and `group-id` of up to 255 bytes; a body of one `data` section or an `amqp-value`; and annotations and application properties of type string (up to 4096 bytes), int, long, boolean, double and non-UTF-8 binary.
 
 The delivery-time behaviour differs between 4.3 and 4.4; see [Delivery time](#delivery-time).
 
@@ -38,7 +41,7 @@ make compare    # rabbitmq:4.3-management, then rabbitmq:4-management
 RABBITMQ_IMAGE=rabbitmq:4.2-management make run   # any other image
 ```
 
-Each run starts fresh nodes, runs every scenario, writes `results/<reported-version>.md`, and stops the nodes. Set `KEEP_RUNNING=true` to leave them up. The management UIs are on <http://127.0.0.1:15672> (upstream) and <http://127.0.0.1:15673> (downstream), user `guest`, password `guest`.
+Each run starts fresh nodes, runs every scenario, writes `results/<reported-version>.md`, and stops the nodes, also when it fails. Set `KEEP_RUNNING=true` to leave them up; if you then use `docker compose` directly, set the same `RABBITMQ_IMAGE`, or Compose recreates the nodes on the default image. The management UIs are on <http://127.0.0.1:15672> (upstream) and <http://127.0.0.1:15673> (downstream), user `guest`, password `guest`.
 
 If the public Go module proxy is unreachable from your network, set `GOPROXY=direct` when running `make`.
 
@@ -107,7 +110,7 @@ What this shows:
 - **With exchange federation**, the message passes straight through the classic queue on the upstream, so the downstream quorum queue applies the delay. By then the timestamp has been truncated to whole seconds, so the message is released up to a second early. Sending the annotation as a long avoids that, because longs keep their milliseconds.
 - **With queue federation**, the upstream quorum queue holds the message until the delivery time, because the federation link is just another consumer of that queue. The downstream queue then receives a message whose delivery time has already passed.
 
-The "held by" column in the results comes from the management API, polled every 250 ms while the message is in flight. To make that possible the nodes run with `collect_statistics_interval = 500` (`rmq/rabbitmq.conf`) and `quorum_tick_interval = 500` (`rmq/advanced.config`); with the defaults, quorum queue message counts reach the management API only every 5 s.
+The "held by" column in the results comes from the management API, polled every 250 ms while the message is in flight, with `disable_stats=true&enable_queue_totals=true` so that counts are read from the queues rather than from the statistics database. A quorum queue updates those counts on its tick (`queue_coarse_metrics`, read by `rabbit_quorum_queue:quorum_messages/1`), which defaults to 5 s, so the nodes run with `quorum_tick_interval = 500` (`rmq/advanced.config`). The client fails the run if a message is held for over a second without any watched queue reporting it, or if a watched queue does not exist.
 
 ## Limitations of the client
 

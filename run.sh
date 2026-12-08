@@ -14,7 +14,15 @@ export RABBITMQ_IMAGE="${RABBITMQ_IMAGE:-rabbitmq:4.3-management}"
 
 tmp_out="$(mktemp)"
 readonly tmp_out
-trap 'rm -f "$tmp_out"' EXIT
+cleanup()
+{
+    rm -f "$tmp_out"
+    if [[ "${KEEP_RUNNING:-false}" != 'true' ]]
+    then
+        docker compose down --remove-orphans --volumes
+    fi
+}
+trap cleanup EXIT
 
 # A fresh pair of nodes for every run. The image declares a volume for
 # /var/lib/rabbitmq, so remove it too, or state would carry over.
@@ -45,6 +53,21 @@ fi
 
 docker compose run --rm -T client > "$tmp_out"
 
+link_rows="$(docker compose exec -T -u rabbitmq rmq-upstream \
+    rabbitmqctl -q list_connections protocol client_properties --formatter json |
+    jq -r 'map(.cp = (.client_properties | map({(.[0]): .[2]}) | add))
+        | map(select(.cp.connection_name // "" | startswith("Federation link")))
+        | sort_by(.cp.connection_name)[]
+        | "| \(.protocol | map(tostring) | join(".")) | \(.cp.product) \(.cp.version) | \(.cp.connection_name) |"')"
+readonly link_rows
+# One exchange federation link and two queue federation links.
+if [[ "$(grep -c '^| 0\.9\.1 |' <<< "$link_rows")" != 3 ]]
+then
+    echo "error: expected 3 AMQP 0.9.1 federation link connections, got:" >&2
+    echo "$link_rows" >&2
+    exit 1
+fi
+
 {
     echo '## Federation link connections on the upstream node'
     echo
@@ -53,12 +76,7 @@ docker compose run --rm -T client > "$tmp_out"
     echo
     echo '| protocol | product | connection_name |'
     echo '|---|---|---|'
-    docker compose exec -T -u rabbitmq rmq-upstream \
-        rabbitmqctl -q list_connections protocol client_properties --formatter json |
-        jq -r 'map(.cp = (.client_properties | map({(.[0]): .[2]}) | add))
-            | map(select(.cp.connection_name // "" | startswith("Federation link")))
-            | sort_by(.cp.connection_name)[]
-            | "| \(.protocol | map(tostring) | join(".")) | \(.cp.product) \(.cp.version) | \(.cp.connection_name) |"'
+    echo "$link_rows"
     echo
     echo 'Image: `'"$RABBITMQ_IMAGE"'`'
 } >> "$tmp_out"
@@ -75,8 +93,3 @@ fi
 mkdir -p results
 cp "$tmp_out" "results/$version.md"
 echo "Wrote results/$version.md"
-
-if [[ "${KEEP_RUNNING:-false}" != 'true' ]]
-then
-    docker compose down --remove-orphans --volumes
-fi

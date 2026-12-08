@@ -122,7 +122,7 @@ A plain `released` outcome does not reach the code that consults the message's a
 
 ## Q1 evidence
 
-After the scenarios, run `rabbitmqctl list_connections name protocol client_properties` on the upstream. Print the federation link rows: the connection name starts with `Federation link` and the protocol is `{0,9,1}`.
+After the scenarios, run `rabbitmqctl list_connections protocol client_properties` on the upstream. Print the federation link rows: the connection name starts with `Federation link` and the protocol is `{0,9,1}`.
 
 ## README contents
 
@@ -160,3 +160,6 @@ Differences between this plan and the finished project:
 - Header fields at their default values are omitted from the tables, because go-amqp cannot distinguish them from absent fields.
 - Each message carries a nonce application property, checked on receipt and removed before comparison.
 - The healthcheck runs the CLI as the `rabbitmq` user.
+- The application properties also include a ulong and a 5000-byte string, and the message annotations a valid-UTF-8 binary.
+- A variants table replaces the identifier table. It sends small messages for each identifier type, 300-byte strings in the properties and an application property key, a `reply-to` that is not a queue address, and two data sections.
+- The "held by" detector reads live queue totals from the management API and fails the run rather than report a miss. `collect_statistics_interval` is not changed.
