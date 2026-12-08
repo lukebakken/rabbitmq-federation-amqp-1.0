@@ -12,11 +12,11 @@ down:
 	docker compose down --remove-orphans --volumes
 
 run:
-	./run.sh
+	$(CURDIR)/run.sh
 
 compare:
-	RABBITMQ_IMAGE=$(RABBITMQ_IMAGE) ./run.sh
-	RABBITMQ_IMAGE=$(LATEST_IMAGE) ./run.sh
+	RABBITMQ_IMAGE=$(RABBITMQ_IMAGE) $(CURDIR)/run.sh
+	RABBITMQ_IMAGE=$(LATEST_IMAGE) $(CURDIR)/run.sh
 	@ls -1 results/
 
 logs:
