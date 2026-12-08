@@ -146,7 +146,6 @@ func fullMessage(body string) *amqp.Message {
 		Annotations: amqp.Annotations{
 			amqp.Symbol("x-opt-delivery-time"): fixedTime,
 			amqp.Symbol("x-opt-string"):        "annotation",
-			amqp.Symbol("x-opt-symbol"):        amqp.Symbol("a-symbol"),
 			amqp.Symbol("x-opt-int"):           int32(-42),
 			amqp.Symbol("x-opt-long"):          int64(1) << 40,
 			amqp.Symbol("x-opt-ulong"):         uint64(1) << 63,

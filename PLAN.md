@@ -15,7 +15,7 @@ Every factual statement in this plan, and later in the README, carries one of th
 - **[preliminary]** observed in a throwaway experiment during plan review; not yet reproduced by this project.
 - **[measured]** produced by this project's own run, with the version the broker reported.
 
-This plan contains no **[measured]** claims yet.
+This plan was written before the project ran. Its **[preliminary]** results have since been reproduced; see `README.md` and `results/` for the measured outcome.
 
 ## Background established so far
 
@@ -60,19 +60,20 @@ README.md
 PLAN.md
 Makefile                 # up, down, run, compare, logs, clean
 compose.yaml             # rmq-upstream, rmq-downstream, client
-rmq/rabbitmq.conf        # load_definitions, loopback_users = none
+rmq/rabbitmq.conf        # load_definitions, loopback_users = none, statistics interval
+rmq/advanced.config      # shorter quorum queue tick, so queue depths are visible
 rmq/enabled_plugins      # management, exchange_federation, queue_federation, federation_management
 rmq/defs-upstream.json   # vhost, user, permissions, quorum queues, exchange
 rmq/defs-downstream.json # vhost, user, permissions, federation-upstream, policies, quorum queues, bindings
 client/Dockerfile        # multi-stage golang:1, static binary, ARG GOPROXY
 client/go.mod
 client/main.go           # github.com/Azure/go-amqp
-results/                 # one file per broker version
+results/                 # one markdown file per broker version
 ```
 
 ## Compose
 
-- The image is `${RABBITMQ_IMAGE:-rabbitmq:4.3-management}`. `make compare` runs the default and then `rabbitmq:4-management`, writing `results/<reported-version>.txt` for each.
+- The image is `${RABBITMQ_IMAGE:-rabbitmq:4.3-management}`. `make compare` runs the default and then `rabbitmq:4-management`, writing `results/<reported-version>.md` for each.
 - Results are labelled with the version the broker reports, not the image tag.
 - Two single nodes with fixed hostnames, `rmq-upstream` and `rmq-downstream`. The default user, plain AMQP, no TLS.
 - Only the management UIs publish ports, bound to `127.0.0.1` (15672 upstream, 15673 downstream). The client runs on the compose network.
@@ -145,6 +146,6 @@ Each step ends with a review before any commit.
 
 Before each commit, check the diff for trailing whitespace, secrets, and vendor-specific terminology.
 
-## Open decision
+## Decisions
 
-- `trust-user-id`: keep the default (false) and describe the option in the README, or also run with it set to true. Recommended: keep the default and describe it in a paragraph.
+- `trust-user-id`: kept at the default (false) and described in the README.
