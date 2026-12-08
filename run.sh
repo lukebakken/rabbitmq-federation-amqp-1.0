@@ -53,20 +53,21 @@ fi
 
 docker compose run --rm -T client > "$tmp_out"
 
-link_rows="$(docker compose exec -T -u rabbitmq rmq-upstream \
+links_json="$(docker compose exec -T -u rabbitmq rmq-upstream \
     rabbitmqctl -q list_connections protocol client_properties --formatter json |
-    jq -r 'map(.cp = (.client_properties | map({(.[0]): .[2]}) | add))
+    jq 'map(.cp = (.client_properties | map({(.[0]): .[2]}) | add))
         | map(select(.cp.connection_name // "" | startswith("Federation link")))
-        | sort_by(.cp.connection_name)[]
-        | "| \(.protocol | map(tostring) | join(".")) | \(.cp.product) \(.cp.version) | \(.cp.connection_name) |"')"
-readonly link_rows
-# One exchange federation link and two queue federation links.
-if [[ "$(grep -c '^| 0\.9\.1 |' <<< "$link_rows")" != 3 ]]
+        | sort_by(.cp.connection_name)')"
+readonly links_json
+# One exchange federation link and two queue federation links, all 0.9.1.
+if ! jq -e 'length == 3 and all(.protocol == [0,9,1])' <<< "$links_json" > /dev/null
 then
-    echo "error: expected 3 AMQP 0.9.1 federation link connections, got:" >&2
-    echo "$link_rows" >&2
+    echo 'error: expected exactly 3 federation link connections, all AMQP 0.9.1, got:' >&2
+    echo "$links_json" >&2
     exit 1
 fi
+link_rows="$(jq -r '.[] | "| \(.protocol | map(tostring) | join(".")) | \(.cp.product) \(.cp.version) | \(.cp.connection_name) |"' <<< "$links_json")"
+readonly link_rows
 
 {
     echo '## Federation link connections on the upstream node'

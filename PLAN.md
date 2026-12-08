@@ -23,7 +23,7 @@ This plan was written before the project ran. Its **[preliminary]** results have
 - **[source]** `rabbitmq_federation` is a deprecated no-op plugin that depends on `rabbitmq_exchange_federation` and `rabbitmq_queue_federation` (`deps/rabbitmq_federation/Makefile:2-4`, v4.3.8). This project enables the two real plugins directly.
 - **[source]** The 1.0 to 0.9.1 conversion lives in `deps/rabbit/src/mc_amqpl.erl`. Timestamps are truncated to whole seconds (`V div 1000`, lines 808 and 863 at v4.3.8).
 - **[source]** The federation link clears `user-id` unless the upstream sets `trust-user-id` (`rabbit_federation_link_util.erl:302`, v4.3.8).
-- **[source]** On v4.3.8 a quorum queue consults `x-opt-delivery-time` only in `rabbit_fifo:should_delay/5`, and only with annotations supplied by a `modified` outcome. A plain return passes empty annotations (`rabbit_fifo.erl:323-329`), so the message's own annotation is never consulted.
+- **[source]** On v4.3.8 a quorum queue consults `x-opt-delivery-time` only in `rabbit_fifo:should_delay/5`, and only with annotations supplied by a `modified` outcome. A plain return passes empty annotations (`rabbit_fifo.erl:323-332`), so the message's own annotation is never consulted.
 - **[source]** v4.4.1 adds an enqueue-time hook, `rabbit_quorum_queue:annotate_delivery_time`, which delays first delivery.
 - **[source]** For exchange federation, the queue the link creates on the upstream defaults to classic (`rabbit_federation_upstream.erl:156`, v4.3.8). This project keeps that default.
 - **[preliminary]** Conversion happens on the upstream node, when its 0.9.1 channel delivers the stored AMQP 1.0 message to the federation link. The downstream side republishes over an in-VM direct connection, which carries the already-converted message. That is why queue type does not affect which fields survive.
@@ -60,7 +60,7 @@ README.md
 PLAN.md
 Makefile                 # up, down, run, compare, logs, clean
 compose.yaml             # rmq-upstream, rmq-downstream, client
-rmq/rabbitmq.conf        # load_definitions, loopback_users = none, statistics interval
+rmq/rabbitmq.conf        # load_definitions, loopback_users = none
 rmq/advanced.config      # shorter quorum queue tick, so queue depths are visible
 rmq/enabled_plugins      # management, exchange_federation, queue_federation, federation_management
 rmq/defs-upstream.json   # vhost, user, permissions, quorum queues, exchange
@@ -163,3 +163,5 @@ Differences between this plan and the finished project:
 - The application properties also include a ulong and a 5000-byte string, and the message annotations a valid-UTF-8 binary.
 - A variants table replaces the identifier table. It sends small messages for each identifier type, 300-byte strings in the properties and an application property key, a `reply-to` that is not a queue address, and two data sections.
 - The "held by" detector reads live queue totals from the management API and fails the run rather than report a miss. `collect_statistics_interval` is not changed.
+- Each run seeds the nonce randomly, so a message left from an earlier run cannot match, and checks the watched queues exist before publishing a delayed message.
+- The variants also cover `urn:uuid:` string ids, percent-encoded `reply-to` values, strings with NUL, a 5000-byte annotation, long and `x-basic-` annotation keys.

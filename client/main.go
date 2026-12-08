@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"sort"
@@ -132,7 +133,9 @@ func roundTrip(ctx context.Context, conns map[string]*amqp.Session, p path, msg 
 // It is removed before comparison, so it never appears in the results.
 const nonceKey = "test-nonce"
 
-var nonceSeq int64
+// nonceSeq starts at a per-process random value, so that a message left
+// in a queue by an earlier run cannot match.
+var nonceSeq = rand.Int64N(1 << 62)
 
 func tag(m *amqp.Message) int64 {
 	nonceSeq++
@@ -317,14 +320,37 @@ func propsVariant(name string, p amqp.MessageProperties, fields ...string) varia
 
 var long300 = strings.Repeat("s", 300)
 
+func annotationVariant(name string, key string, v any) variant {
+	return variant{
+		name: name,
+		msg: func() *amqp.Message {
+			return &amqp.Message{Annotations: amqp.Annotations{amqp.Symbol(key): v}, Data: [][]byte{[]byte("variant")}}
+		},
+		fields: []string{"message-annotations." + key},
+	}
+}
+
+func appPropVariant(name string, key string, v any) variant {
+	return variant{
+		name: name,
+		msg: func() *amqp.Message {
+			return &amqp.Message{ApplicationProperties: map[string]any{key: v}, Data: [][]byte{[]byte("variant")}}
+		},
+		fields: []string{"application-properties." + key},
+	}
+}
+
 var variants = []variant{
 	idVariant("string", "id-1"),
 	idVariant("uuid", amqp.UUID{0xa, 0xb, 0xc, 0xd, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}),
 	idVariant("ulong", uint64(99)),
 	idVariant("binary", []byte{0xde, 0xad, 0xbe, 0xef}),
 	idVariant("string, 300 bytes", long300),
+	idVariant("string, urn:uuid", "urn:uuid:0a0b0c0d-0102-0304-0506-0708090a0b0c"),
 	propsVariant("reply-to, not a queue address", amqp.MessageProperties{ReplyTo: ptr("/exchanges/amq.direct/replies")}, "properties.reply-to"),
 	propsVariant("reply-to, 300 bytes", amqp.MessageProperties{ReplyTo: ptr("/queues/" + long300)}, "properties.reply-to"),
+	propsVariant("reply-to, percent-encoded", amqp.MessageProperties{ReplyTo: ptr("/queues/a%7Eb")}, "properties.reply-to"),
+	propsVariant("reply-to, invalid percent-encoding", amqp.MessageProperties{ReplyTo: ptr("/queues/a%zz")}, "properties.reply-to"),
 	propsVariant("group-id, 300 bytes", amqp.MessageProperties{GroupID: ptr(long300)}, "properties.group-id"),
 	propsVariant("content-type, 300 bytes", amqp.MessageProperties{ContentType: ptr(long300)}, "properties.content-type"),
 	{
@@ -334,13 +360,12 @@ var variants = []variant{
 		},
 		fields: []string{"body"},
 	},
-	{
-		name: "application property key, 300 bytes",
-		msg: func() *amqp.Message {
-			return &amqp.Message{ApplicationProperties: map[string]any{"k" + long300: "v"}, Data: [][]byte{[]byte("variant")}}
-		},
-		fields: []string{"application-properties.k" + long300},
-	},
+	appPropVariant("application property key, 300 bytes", "k"+long300, "v"),
+	appPropVariant("application property string with NUL", "app-nul", "a\x00b"),
+	annotationVariant("annotation string with NUL", "x-opt-nul", "a\x00b"),
+	annotationVariant("annotation string, 5000 bytes", "x-opt-string-5000", strings.Repeat("a", 5000)),
+	annotationVariant("annotation key, 300 bytes", "x-opt-"+long300, "v"),
+	annotationVariant("annotation key x-basic-*", "x-basic-custom", "v"),
 }
 
 func variantTable(ctx context.Context, conns map[string]*amqp.Session) {
@@ -444,6 +469,10 @@ func delayRun(ctx context.Context, conns map[string]*amqp.Session, p path, enc s
 		Header: &amqp.MessageHeader{Durable: true},
 		Data:   [][]byte{[]byte("delay test")},
 	}
+	// Check the watched queues exist even if delivery is too fast to poll.
+	if _, err := holders(p.watch); err != nil {
+		return 0, "", 0, err
+	}
 	nonce := tag(msg)
 	start := time.Now()
 	msg.Annotations = amqp.Annotations{amqp.Symbol("x-opt-delivery-time"): deliveryTime(start.Add(delay), enc)}
@@ -494,10 +523,8 @@ wait:
 	if err := untag(res.m, nonce); err != nil {
 		return 0, "", 0, err
 	}
-	// A message held for over a second must have been seen in some queue;
-	// if not, the detector is not working and its column would mislead.
-	if first > time.Second && held[0] == '(' {
-		return 0, "", 0, fmt.Errorf("message held for %s but no watched queue reported it", secs(first))
+	if err := checkObserved(first, held); err != nil {
+		return 0, "", 0, err
 	}
 
 	settle := time.Now()
@@ -518,6 +545,16 @@ wait:
 		return 0, "", 0, err
 	}
 	return first, held, again, r.AcceptMessage(ctx, m2)
+}
+
+// checkObserved fails when a message was held for over a second without
+// any watched queue reporting it: the detector is then not working, and
+// its column would mislead.
+func checkObserved(first time.Duration, held string) error {
+	if first > time.Second && strings.HasPrefix(held, "(") {
+		return fmt.Errorf("message held for %s but no watched queue reported it", secs(first))
+	}
+	return nil
 }
 
 func secs(d time.Duration) string { return fmt.Sprintf("%.3f s", d.Seconds()) }

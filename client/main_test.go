@@ -172,3 +172,29 @@ func TestHolders(t *testing.T) {
 		t.Error("missing queue accepted")
 	}
 }
+
+func TestCheckObserved(t *testing.T) {
+	if checkObserved(2*time.Second, "(not observed)") == nil {
+		t.Error("unobserved long hold accepted")
+	}
+	if checkObserved(2*time.Second, "n `q` (1)") != nil {
+		t.Error("observed long hold rejected")
+	}
+	if checkObserved(10*time.Millisecond, "(not observed)") != nil {
+		t.Error("fast delivery rejected")
+	}
+}
+
+func TestMgmtGetStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "nope", http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	old := mgmtBase
+	mgmtBase = func(string) string { return srv.URL }
+	defer func() { mgmtBase = old }()
+	var v any
+	if err := mgmtGet("n", "/api/x", &v); err == nil {
+		t.Error("non-200 response accepted")
+	}
+}

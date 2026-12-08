@@ -12,22 +12,22 @@ It runs two single RabbitMQ nodes in Docker Compose, federates an exchange and a
 Measured on RabbitMQ 4.3.8 and 4.4.1; the field results are identical on both. Full tables are in [`results/`](results/).
 
 1. **No.** Every federation link is an AMQP 0.9.1 connection. On the upstream node, `rabbitmqctl list_connections` shows each link with protocol `0.9.1` and a connection name starting `Federation link`. Applications can still use AMQP 1.0 on both brokers; only the broker-to-broker hop is 0.9.1.
-2. **Several things are lost or changed.** Almost all of it happens in the conversion from AMQP 1.0 to 0.9.1 on the upstream node and back again on the downstream node; the federation link itself also clears `user-id`. See [Where the conversion happens](#where-the-conversion-happens).
-   - `x-opt-delivery-time` survives, but an AMQP timestamp is **truncated to whole seconds**. A long is carried unchanged (see the `x-opt-long` row), so a delivery time sent as a long keeps its milliseconds.
-   - Every AMQP timestamp is truncated to whole seconds: `creation-time`, timestamp annotations, and timestamp application properties.
-   - `to`, `subject`, `absolute-expiry-time`, `group-sequence` and `reply-to-group-id` are **dropped**.
-   - `user-id` is **dropped** with the default upstream setting `trust-user-id: false`.
-   - UUID values in message annotations and application properties are **dropped**. A UUID `message-id` or `correlation-id` survives.
-   - A ulong `message-id` or `correlation-id` becomes a **string**. A binary one, or a string one longer than 255 bytes, is **moved** out of the properties into a message annotation, `x-message-id` or `x-correlation-id`.
-   - `reply-to`, `group-id`, `content-type` and `content-encoding` longer than 255 bytes are **dropped**, and so is an application property whose key is longer than 255 bytes. (Measured for `reply-to`, `group-id`, `content-type` and the key; `content-encoding` takes the same path in the source.)
-   - A `reply-to` that is not a `/queues/...` address is **rewritten** into one: `/exchanges/amq.direct/replies` arrives as `/queues/%2Fexchanges%2Famq.direct%2Freplies`.
-   - Several `data` sections are **merged** into one.
-   - A ulong annotation or application property becomes a long, so a value of 2^63 or more **overflows to a negative number**.
-   - A binary annotation or application property whose bytes are valid UTF-8 becomes a **string**.
-   - A string application property longer than 4096 bytes becomes **binary**.
-   - The footer is **dropped** when the body is a `data` section, and kept when the body is an `amqp-value`. In the `amqp-value` case the consumer also receives an added `x-basic-type` annotation.
-   - Delivery annotations are dropped even without federation, as they are meant for one hop.
-   - Kept: the header (durable, priority, TTL); `message-id` and `correlation-id` as UUIDs or as strings of up to 255 bytes; a `/queues/...` `reply-to`, `content-type`, `content-encoding` and `group-id` of up to 255 bytes; a body of one `data` section or an `amqp-value`; and annotations and application properties of type string (up to 4096 bytes), int, long, boolean, double and non-UTF-8 binary.
+2. **Several things are lost or changed.** Almost all of it happens in the conversion from AMQP 1.0 to 0.9.1 on the upstream node and back again on the downstream node; the federation link itself also clears `user-id`. See [Where the conversion happens](#where-the-conversion-happens). Every item below is a measured row in `results/`, except where marked.
+   - **`x-opt-delivery-time`** survives, but an AMQP timestamp is truncated to whole seconds. A long is carried unchanged (see the `x-opt-long` row), so a delivery time sent as a long keeps its milliseconds.
+   - **Timestamps**: every AMQP timestamp is truncated to whole seconds: `creation-time`, timestamp annotations, and timestamp application properties.
+   - **Properties dropped**: `to`, `subject`, `absolute-expiry-time`, `group-sequence` and `reply-to-group-id`; and `user-id`, with the default upstream setting `trust-user-id: false`.
+   - **Properties limited to 255 bytes**: a longer `reply-to`, `group-id` or `content-type` is dropped (`content-encoding` takes the same path in the source but is not measured). A string `message-id` or `correlation-id` longer than 255 bytes is moved into a message annotation, `x-message-id` or `x-correlation-id`.
+   - **Identifiers**: a ulong `message-id` or `correlation-id` becomes a string; a binary one is moved into `x-message-id` or `x-correlation-id`; a string that is a `urn:uuid:` URN becomes a UUID. A UUID survives.
+   - **`reply-to`**: an address that is not `/queues/...` is rewritten into one (`/exchanges/amq.direct/replies` arrives as `/queues/%2Fexchanges%2Famq.direct%2Freplies`); a percent-encoded queue name is re-encoded (`/queues/a%7Eb` arrives as `/queues/a~b`); invalid percent-encoding drops the property.
+   - **Values in annotations and application properties**:
+     - UUIDs are dropped.
+     - A ulong becomes a long, so a value of 2^63 or more overflows to a negative number.
+     - A binary value whose bytes are valid UTF-8 with no NUL becomes a string.
+     - A string longer than 4096 bytes, or containing a NUL character, becomes binary.
+   - **Keys**: an annotation or application property whose key is longer than 255 bytes is dropped, and so is an annotation whose key starts with `x-basic-`.
+   - **Body and footer**: several `data` sections are merged into one. The footer is dropped when the body is a `data` section, and kept when it is an `amqp-value`; in that case the consumer also receives an added `x-basic-type` annotation.
+   - **Delivery annotations** are dropped even without federation, as they are meant for one hop.
+   - **Kept, for the values this project tests**: the header (durable, priority, TTL); string and UUID ids; a `/queues/...` `reply-to` already in the encoding the broker produces; `content-type`, `content-encoding` and `group-id`; a single `data` section or an `amqp-value` body; and annotation and application property values that are strings, ints, longs, booleans, doubles or non-UTF-8 binary. Values of other shapes or types may be changed; the results tables list exactly what was sent.
 
 The delivery-time behaviour differs between 4.3 and 4.4; see [Delivery time](#delivery-time).
 
@@ -76,10 +76,13 @@ The losses come from the first conversion, the `mc_amqp` clause of `mc_amqpl:con
 - AMQP 0.9.1 has no slot for `to`, `subject`, `absolute-expiry-time`, `group-sequence` or `reply-to-group-id`, so they are not carried.
 - `group-id` is carried in the 0.9.1 `app-id` property and restored from it.
 - Message annotations whose keys start with `x-` become 0.9.1 headers, and application properties become headers too.
-- Timestamps become 0.9.1 timestamps, which count seconds (`to_091/2`: `V div 1000`).
+- Timestamps become 0.9.1 timestamps, which count seconds: `V div 1000` in `to_091/2` for annotations and application properties, and in `unwrap_timestamp/1` for `creation-time`.
 - A ulong becomes a signed long (`to_091(Key, {ulong, V})`).
 - UUID values have no 0.9.1 type and are discarded (`IS_UNCONVERTIBLE`).
 - A `message-id` or `correlation-id` takes its own path (`message_id/3`): a UUID becomes a `urn:uuid:` string, which the reverse conversion turns back into a UUID; a ulong becomes a decimal string; and a binary moves to an `x-message-id` or `x-correlation-id` header, which the reverse conversion turns into a message annotation rather than restoring the property.
+- On the way back, a string `message-id` or `correlation-id` that parses as a `urn:uuid:` URN becomes a UUID (`mc_util:urn_string_to_uuid/1`), whether or not it was sent as one.
+- A `/queues/...` `reply-to` is URL-decoded on the way in (`cow_uri:urldecode/1`; a decoding error drops it), and any `reply-to` is re-encoded as `/queues/` plus `uri_string:quote/1` of the 0.9.1 value on the way back, which is why other addresses are rewritten.
+- String fields carried in 0.9.1 short strings (`reply-to`, `group-id` as `app-id`, `content-type`, `content-encoding`, string ids, and header names) must be under 256 bytes (`IS_SHORTSTR_LEN` in `deps/rabbit/include/mc.hrl`); longer ones are dropped, except ids, which move to a header. Annotations whose keys start with `x-basic-` are reserved for the broker's own use (`is_internal_header/1`) and are not carried.
 - Binary values become 0.9.1 strings (`to_091(Key, {binary, V})`). On the way back, a 0.9.1 string becomes an AMQP 1.0 string if it passes `mc_util:is_utf8_no_null_limited/1` (valid UTF-8, no NUL bytes, and at most 4096 bytes long) and binary otherwise (`from_091(longstr, V)`). That is why a binary annotation or application property comes back as a string when its bytes happen to pass that check, and a string longer than 4096 bytes comes back as binary.
 
 `user-id` survives the conversion but is then cleared by the federation link itself unless the upstream sets `trust-user-id: true` (`maybe_clear_user_id/2` in `rabbit_federation_link_util.erl` at v4.3.8). This project does not run with that option set.
@@ -116,7 +119,7 @@ The "held by" column in the results comes from the management API, polled every 
 
 - go-amqp decodes AMQP symbols as Go strings, so the client cannot tell a symbol from a string. The conversion maps symbols to 0.9.1 strings (`to_091(Key, {symbol, V})`), so a symbol annotation is expected to come back as a string, but that change is not observable here.
 - go-amqp omits a header's priority when it is 4 and its TTL when it is 0, so the tests use priority 7 and a 10-minute TTL.
-- go-amqp leaves header fields at their default values off the wire and decodes an absent field as its default, so the client cannot tell a default-valued header field from an absent one. The tables therefore omit header fields at their defaults. `header.first-acquirer` appears as added on every path, including the baseline: the broker sets it on delivery, which is not a federation effect.
+- go-amqp leaves priority 4, TTL 0, first-acquirer false and delivery-count 0 off the wire, and decodes an absent field as that default, so the client cannot tell a default-valued header field from an absent one. The tables therefore omit header fields at their defaults. `header.first-acquirer` appears as added on every path, including the baseline: the broker sets it on delivery, which is not a federation effect.
 
 ## Files
 
